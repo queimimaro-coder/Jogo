@@ -1,0 +1,103 @@
+name: Construir APK do Queimimaro Strike
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'game/index.html'
+      - 'app/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - '.github/scripts/prepare_manifest.py'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Compilar APK Android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o repositório
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Verificar se o HTML do jogo já foi enviado
+        id: source
+        run: |
+          if [ -f game/index.html ]; then
+            echo "game_exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "game_exists=false" >> "$GITHUB_OUTPUT"
+            echo "O build ficará aguardando o arquivo game/index.html."
+          fi
+
+      - name: Preparar Java 17
+        if: steps.source.outputs.game_exists == 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Preparar Android SDK
+        if: steps.source.outputs.game_exists == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Preparar Gradle 8.9
+        if: steps.source.outputs.game_exists == 'true'
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+
+      - name: Instalar componentes do Android
+        if: steps.source.outputs.game_exists == 'true'
+        run: sdkmanager 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Atualizar hash e número da versão do jogo
+        if: steps.source.outputs.game_exists == 'true'
+        run: python3 .github/scripts/prepare_manifest.py
+
+      - name: Publicar manifesto atualizado no repositório
+        if: steps.source.outputs.game_exists == 'true'
+        run: |
+          if ! git diff --quiet -- game/version.json; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add game/version.json
+            git commit -m 'chore: atualizar manifesto da versão do jogo'
+            git push
+          fi
+
+      - name: Copiar jogo para os recursos do aplicativo
+        if: steps.source.outputs.game_exists == 'true'
+        run: |
+          mkdir -p app/src/main/assets/game
+          cp game/index.html app/src/main/assets/game/index.html
+          cp game/version.json app/src/main/assets/game/version.json
+
+      - name: Compilar APK
+        if: steps.source.outputs.game_exists == 'true'
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Disponibilizar APK para download
+        if: steps.source.outputs.game_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Queimimaro-Strike-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publicar APK em uma versão do GitHub
+        if: steps.source.outputs.game_exists == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: apk-build-${{ github.run_number }}
+          name: Queimimaro Strike APK - build ${{ github.run_number }}
+          prerelease: true
+          generate_release_notes: false
+          files: app/build/outputs/apk/debug/app-debug.apk
